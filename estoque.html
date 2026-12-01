@@ -1080,8 +1080,7 @@
         <a class="nav-item" href="orcamento.html"><i class="fas fa-file-pdf"></i> Orçamento</a>
         <a class="nav-item" href="fornecedor.html"><i class="fas fa-handshake"></i> Fornecedores</a>
         <a class="nav-item" href="recebido.html"><i class="fas fa-clipboard-check"></i> Recebido</a>
-        <!--<a class="nav-item" href="backup_automatico.html"><i class="fas fa-database"></i> Backup</a>  -->
-        <a class="nav-item" href="usuarios.html" id="navUsuarios" style="display:none;"><i class="fas fa-users-cog"></i> Usuários</a>
+<a class="nav-item" href="usuarios.html" id="navUsuarios" style="display:none;"><i class="fas fa-users-cog"></i> Usuários</a>
         <button class="nav-item btn-theme" onclick="if(typeof toggleTheme==='function')toggleTheme()" style="margin-left:auto;">
             <i class="fas fa-moon" id="themeIcon"></i> <span id="themeLabel">Tema</span>
         </button>
@@ -1392,10 +1391,15 @@
                     <button type="button" class="bn-btn bn-btn-sec" id="btnAddItemLista"><i class="fas fa-plus"></i> Colocar na lista</button>
                     <button type="button" class="bn-btn bn-btn-pri" id="btnEnviarPedidoNota"><i class="fas fa-paper-plane"></i> Enviar pedido</button>
                     <button type="button" class="bn-btn bn-btn-sec" id="btnPdfPedido"><i class="fas fa-file-pdf"></i> Imprimir</button>
-                    <button type="button" class="bn-btn bn-btn-sec" id="btnPedidoOrcamento" title="Monta Pedido de Orçamento com os itens desta lista"><i class="fas fa-file-invoice-dollar"></i> Pedido de orçamento</button>
+                    <button type="button" class="bn-btn bn-btn-pri" id="btnPedidoOrcamento" title="Gera Pedido de Orçamento com os itens desta lista e abre a página de orçamento"><i class="fas fa-file-invoice-dollar"></i> Gerar pedido de orçamento</button>
                     <button type="button" class="bn-btn bn-btn-ghost" id="btnLimparNota">Limpar</button>
                 </div>
-                <div class="bn-secao-titulo bn-secao-lista"><i class="fas fa-shopping-basket"></i> Itens desta lista</div>
+                <div class="bn-secao-titulo bn-secao-lista" style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+                    <span><i class="fas fa-shopping-basket"></i> Itens desta lista</span>
+                    <button type="button" class="bn-btn bn-btn-pri" id="btnPedidoOrcamentoLista" onclick="montarPedidoOrcamentoDaLista()" title="Gera orçamento com os itens da lista abaixo" style="font-size:0.72rem;padding:0.4rem 0.75rem;">
+                        <i class="fas fa-file-invoice-dollar"></i> Gerar pedido de orçamento
+                    </button>
+                </div>
                 <div id="listaItensPedido" class="lista-itens-pedido"></div>
 
             </div>
@@ -3528,9 +3532,15 @@
             lista = ultimoPedidoEnviado;
         }
         if (!lista || !lista.length) {
-            mostrarToast('⚠️ Adicione itens à lista ou envie um pedido antes', 'warning');
+            mostrarToast('⚠️ Coloque itens na lista antes de gerar o pedido de orçamento', 'warning');
             return;
         }
+        // garante nome da lista atual (ex.: PISCINA)
+        try {
+            var nm = (typeof getNomeListaValor === 'function' ? getNomeListaValor() : '') ||
+                     (listaCompraAtual && listaCompraAtual.nome) || '';
+            if (nm && listaCompraAtual) listaCompraAtual.nome = nm;
+        } catch (eN) {}
         var itensOrc = lista.map(function(it, idx) {
             var qtd = it.quantidade_solicitar != null ? it.quantidade_solicitar : (it.quantidade != null ? it.quantidade : 1);
             var un = it.unidade || 'UN';
@@ -3539,11 +3549,14 @@
             if (it.local_uso) obsParts.push('Uso: ' + it.local_uso);
             if (it.prioridade && it.prioridade !== 'Normal') obsParts.push(it.prioridade);
             if (it.observacao) {
-                obsParts.push(String(it.observacao)
-                    .replace(/\|lista_id:[^|]*/g, '')
-                    .replace(/\|lista_nome:[^|]*/g, '')
-                    .replace(/\[(Normal|Importante|Urgente)\]/gi, '')
-                    .trim());
+                var obsLimpa = (typeof limparObsPedidoExibicao === 'function')
+                    ? limparObsPedidoExibicao(it.observacao)
+                    : String(it.observacao)
+                        .replace(/\|lista_id:[^|]*/g, '')
+                        .replace(/\|lista_nome:[^|]*/g, '')
+                        .replace(/\[(Normal|Importante|Urgente)\]/gi, '')
+                        .trim();
+                if (obsLimpa) obsParts.push(obsLimpa);
             }
             return {
                 id: idx + 1,
@@ -3608,6 +3621,36 @@
         const dataStr = agora.toLocaleDateString('pt-BR');
         const horaStr = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
+        function fotoUrlDoItemPedido(it) {
+            if (it && it.foto_url) return it.foto_url;
+            var lista = (typeof itensCache !== 'undefined' && itensCache) ? itensCache : [];
+            var hit = null;
+            if (it && it.estoque_id) {
+                hit = lista.find(function(e) { return String(e.id) === String(it.estoque_id); });
+            }
+            if (!hit && it && it.item_nome) {
+                var nome = String(it.item_nome).trim().toLowerCase();
+                hit = lista.find(function(e) { return String(e.nome || '').trim().toLowerCase() === nome; });
+            }
+            if (hit && hit.foto_url) return hit.foto_url;
+            try {
+                if (hit && typeof getFotoItemLocal === 'function') {
+                    return getFotoItemLocal(hit.id) || getFotoItemLocal(hit.nome) || null;
+                }
+                if (it && typeof getFotoItemLocal === 'function') {
+                    return getFotoItemLocal(it.estoque_id) || getFotoItemLocal(it.item_nome) || null;
+                }
+            } catch (eF) {}
+            return null;
+        }
+        function htmlFotoPedidoDoc(url) {
+            if (!url) {
+                return '<div style="width:36px;height:36px;border-radius:6px;background:#F0F2EA;border:1px solid #D8DCCE;display:flex;align-items:center;justify-content:center;color:#9AA08E;font-size:14px;">—</div>';
+            }
+            var u = String(url).replace(/"/g, '&quot;');
+            return '<img src="' + u + '" alt="" style="width:36px;height:36px;object-fit:contain;border-radius:6px;border:1px solid #D8DCCE;background:#fff;" />';
+        }
+
         let rows = itens.map(function(it, i) {
             var pr = it.prioridade || '';
             if (!pr && it.observacao) {
@@ -3615,8 +3658,10 @@
                 if (mm) pr = mm[1];
             }
             pr = pr || 'Normal';
+            var fotoHtml = htmlFotoPedidoDoc(fotoUrlDoItemPedido(it));
             return '<tr>' +
                 '<td style="text-align:center;">' + (i + 1) + '</td>' +
+                '<td style="text-align:center;width:44px;">' + fotoHtml + '</td>' +
                 '<td>' + (it.item_nome || '—') + '</td>' +
                 '<td style="text-align:center;">' + (it.quantidade_solicitar != null ? it.quantidade_solicitar : '—') + '</td>' +
                 '<td style="text-align:center;font-weight:700;">' + pr + '</td>' +
@@ -3636,7 +3681,7 @@
             '.box b{color:#2E5A3C;}' +
             'table{width:100%;border-collapse:collapse;}' +
             'th{background:#7A816E;color:#fff;padding:6px 8px;text-align:left;font-size:10px;}' +
-            'td{border-bottom:1px solid #E0E0E0;padding:6px 8px;vertical-align:top;}' +
+            'td{border-bottom:1px solid #E0E0E0;padding:6px 8px;vertical-align:middle;}' +
             '.assin{margin-top:28px;display:flex;justify-content:space-between;gap:24px;}' +
             '.assin div{flex:1;text-align:center;border-top:1px solid #333;padding-top:6px;font-size:10px;}' +
             '@media print{body{margin:0;}}' +
@@ -3650,7 +3695,7 @@
             '<div><b>Qtd. de itens:</b> ' + itens.length + '</div>' +
             '</div>' +
             '<table><thead><tr>' +
-            '<th style="width:28px;">#</th><th>Item</th><th style="width:48px;">Qtd</th><th style="width:72px;">Prioridade</th><th>Motivo / uso</th><th>Local de uso</th><th>Obs.</th>' +
+            '<th style="width:28px;">#</th><th style="width:44px;">Foto</th><th>Item</th><th style="width:48px;">Qtd</th><th style="width:72px;">Prioridade</th><th>Motivo / uso</th><th>Local de uso</th><th>Obs.</th>' +
             '</tr></thead><tbody>' + rows + '</tbody></table>' +
             '<p style="margin-top:14px;font-size:10px;color:#555;">Solicito autorização para compra dos materiais acima, necessários às atividades de manutenção do condomínio.</p>' +
             '<div class="assin">' +
@@ -6577,4 +6622,3 @@ if ('serviceWorker' in navigator) {
 
 </body>
 </html>
-
