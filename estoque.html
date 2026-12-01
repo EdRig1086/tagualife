@@ -3527,27 +3527,47 @@
 
     /** Monta Pedido de Orçamento (orcamento.html) com base na lista de solicitação */
     function montarPedidoOrcamentoDaLista(itensFonte) {
-        var lista = itensFonte || pedidoItensLista || [];
-        if ((!lista || !lista.length) && ultimoPedidoEnviado && ultimoPedidoEnviado.length) {
-            lista = ultimoPedidoEnviado;
+        var lista = Array.isArray(itensFonte) ? itensFonte.slice() : (pedidoItensLista || []).slice();
+        if (!lista.length && ultimoPedidoEnviado && ultimoPedidoEnviado.length) {
+            lista = ultimoPedidoEnviado.slice();
         }
-        if (!lista || !lista.length) {
+        if (!lista.length) {
             mostrarToast('⚠️ Coloque itens na lista antes de gerar o pedido de orçamento', 'warning');
             return;
         }
-        // garante nome da lista atual (ex.: PISCINA)
+
+        // Nome da lista (ex.: PISCINA) — várias fontes
+        var listaNome = '';
         try {
-            var nm = (typeof getNomeListaValor === 'function' ? getNomeListaValor() : '') ||
-                     (listaCompraAtual && listaCompraAtual.nome) || '';
-            if (nm && listaCompraAtual) listaCompraAtual.nome = nm;
-        } catch (eN) {}
+            if (typeof getNomeListaValor === 'function') listaNome = (getNomeListaValor() || '').trim();
+        } catch (e0) {}
+        if (!listaNome && listaCompraAtual && listaCompraAtual.nome) {
+            listaNome = String(listaCompraAtual.nome || '').trim();
+        }
+        if (!listaNome) {
+            try {
+                var sel = document.getElementById('notaSelectLista');
+                if (sel && sel.value && sel.selectedOptions && sel.selectedOptions[0]) {
+                    listaNome = String(sel.selectedOptions[0].textContent || '')
+                        .replace(/\s*\(.*?\)\s*·.*$/, '')
+                        .replace(/\s*·\s*\d+\s*item.*/i, '')
+                        .trim();
+                }
+            } catch (e1) {}
+        }
+        if (!listaNome && lista[0] && lista[0].lista_nome) {
+            listaNome = String(lista[0].lista_nome).trim();
+        }
+        if (listaNome && listaCompraAtual) listaCompraAtual.nome = listaNome;
+
         var itensOrc = lista.map(function(it, idx) {
-            var qtd = it.quantidade_solicitar != null ? it.quantidade_solicitar : (it.quantidade != null ? it.quantidade : 1);
+            var qtd = it.quantidade_solicitar != null ? it.quantidade_solicitar
+                : (it.quantidade != null ? it.quantidade : 1);
             var un = it.unidade || 'UN';
             var obsParts = [];
-            if (it.motivo_uso) obsParts.push(it.motivo_uso);
-            if (it.local_uso) obsParts.push('Uso: ' + it.local_uso);
-            if (it.prioridade && it.prioridade !== 'Normal') obsParts.push(it.prioridade);
+            if (it.motivo_uso) obsParts.push(String(it.motivo_uso));
+            if (it.local_uso) obsParts.push('Uso: ' + String(it.local_uso));
+            if (it.prioridade && it.prioridade !== 'Normal') obsParts.push(String(it.prioridade));
             if (it.observacao) {
                 var obsLimpa = (typeof limparObsPedidoExibicao === 'function')
                     ? limparObsPedidoExibicao(it.observacao)
@@ -3560,34 +3580,70 @@
             }
             return {
                 id: idx + 1,
-                descricao: it.item_nome || it.nome || 'Item',
+                descricao: String(it.item_nome || it.nome || 'Item'),
                 quantidade: String(qtd),
-                unidade: un,
+                unidade: String(un),
                 obs: obsParts.filter(Boolean).join(' · ') || ''
             };
         });
-        var listaNome = (typeof listaCompraAtual !== 'undefined' && listaCompraAtual && listaCompraAtual.nome)
-            ? listaCompraAtual.nome
-            : (typeof getNomeListaValor === 'function' ? getNomeListaValor() : '');
-        var solicitante = (typeof nomeUsuarioSessao === 'function' ? nomeUsuarioSessao() : '');
-        var cargo = (typeof getCargo === 'function' ? getCargo() : '');
+
+        var solicitante = '';
+        try { solicitante = (typeof nomeUsuarioSessao === 'function' ? nomeUsuarioSessao() : '') || ''; } catch (e2) {}
+        var cargo = '';
+        try { cargo = (typeof getCargo === 'function' ? getCargo() : '') || ''; } catch (e3) {}
+
         var payload = {
             origem: 'solicitacao_compra',
-            listaNome: listaNome,
+            listaNome: listaNome || '',
             solicitante: solicitante + (cargo ? ' (' + cargo + ')' : ''),
-            obs: (listaNome ? 'Referente à lista: ' + listaNome + '. ' : '') +
+            obs: (listaNome ? 'Lista: ' + listaNome + '. ' : '') +
                 (solicitante ? 'Solicitado por: ' + solicitante + '. ' : '') +
                 'Gerado a partir da solicitação de compra do estoque.',
             itens: itensOrc
         };
+
+        var jsonStr = '';
         try {
-            localStorage.setItem('pedidoOrcamentoDaSolicitacao', JSON.stringify(payload));
-        } catch (e) {
-            mostrarToast('❌ Não foi possível preparar o orçamento', 'danger');
+            jsonStr = JSON.stringify(payload);
+        } catch (eJson) {
+            console.error(eJson);
+            mostrarToast('❌ Erro ao montar dados do orçamento', 'danger');
             return;
         }
-        mostrarToast('📋 Abrindo Pedido de Orçamento com ' + itensOrc.length + ' item(ns)...', 'success');
-        window.location.href = 'orcamento.html';
+
+        var gravou = false;
+        try {
+            localStorage.setItem('pedidoOrcamentoDaSolicitacao', jsonStr);
+            gravou = true;
+        } catch (eLS) {
+            console.warn('localStorage falhou', eLS);
+            try {
+                sessionStorage.setItem('pedidoOrcamentoDaSolicitacao', jsonStr);
+                gravou = true;
+            } catch (eSS) {
+                console.warn('sessionStorage falhou', eSS);
+            }
+        }
+
+        if (!gravou) {
+            // último recurso: query string curta (só se poucos itens)
+            try {
+                var mini = encodeURIComponent(jsonStr);
+                if (mini.length < 1800) {
+                    mostrarToast('📋 Abrindo orçamento com ' + itensOrc.length + ' item(ns)...', 'success');
+                    window.location.href = 'orcamento.html?pedido=' + mini;
+                    return;
+                }
+            } catch (eQ) {}
+            mostrarToast('❌ Não foi possível preparar o orçamento (armazenamento do navegador cheio ou bloqueado)', 'danger');
+            return;
+        }
+
+        mostrarToast('📋 Abrindo Pedido de Orçamento com ' + itensOrc.length + ' item(ns)' +
+            (listaNome ? ' · lista ' + listaNome : '') + '...', 'success');
+        setTimeout(function() {
+            window.location.href = 'orcamento.html';
+        }, 200);
     }
     window.montarPedidoOrcamentoDaLista = montarPedidoOrcamentoDaLista;
 
