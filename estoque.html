@@ -1413,13 +1413,18 @@
                 <div class="af-sub" id="alertaFlutuanteTxt">Pedidos pendentes — clique para resolver</div>
             </button>
             <div class="painel-pedidos vazio" id="painelPedidosCompra">
-                <h3>
+                <h3 style="flex-wrap:wrap;gap:0.35rem;">
                     <i class="fas fa-bell"></i> Pedidos de compra
                     <span class="badge-ped" id="badgePedidosN">0</span>
                     <span style="font-weight:500;font-size:0.7rem;color:#7A816E;">— alerta Admin / Almoxarife</span>
-                    <button type="button" class="btn-limpar-notas" style="margin-left:auto;font-size:0.68rem;" onclick="gerarPdfTodosPendentes()">
-                        <i class="fas fa-file-pdf"></i> PDF pendentes
-                    </button>
+                    <span style="margin-left:auto;display:inline-flex;flex-wrap:wrap;gap:0.35rem;align-items:center;">
+                        <button type="button" class="btn-limpar-notas" style="font-size:0.68rem;background:#191D1B;color:#fff;border-color:#191D1B;" onclick="montarPedidoOrcamentoDosPendentes()" title="Gera orçamento com os pedidos pendentes abaixo">
+                            <i class="fas fa-file-invoice-dollar"></i> Gerar pedido de orçamento
+                        </button>
+                        <button type="button" class="btn-limpar-notas" style="font-size:0.68rem;" onclick="gerarPdfTodosPendentes()">
+                            <i class="fas fa-file-pdf"></i> PDF pendentes
+                        </button>
+                    </span>
                 </h3>
                 <div class="lista-pedidos" id="listaPedidosCompra"></div>
             </div>
@@ -2440,6 +2445,7 @@
                 '<button type="button" class="btn-add-ped" onclick="acrescentarItemPedido(\'' + p.id + '\')" title="Acrescentar item"><i class="fas fa-plus"></i> Item</button>' +
                 '<button type="button" class="btn-atender" onclick="atenderPedidoCompra(\'' + p.id + '\')">Atendido</button>' +
                 '<button type="button" class="btn-recusar" onclick="recusarPedidoCompra(\'' + p.id + '\')">Dispensar</button>' +
+                '<button type="button" class="btn-atender" style="background:#191D1B;" onclick="montarPedidoOrcamentoDeUmPedido(\'' + p.id + '\')" title="Gerar orçamento só deste item"><i class="fas fa-file-invoice-dollar"></i> Orçamento</button>' +
                 '</div></div>';
         }
 
@@ -3646,6 +3652,96 @@
         }, 200);
     }
     window.montarPedidoOrcamentoDaLista = montarPedidoOrcamentoDaLista;
+
+    /** Orçamento a partir dos pedidos pendentes (painel Pedidos de compra) */
+    function montarPedidoOrcamentoDosPendentes() {
+        var pend = (pedidosCompraCache || []).filter(function(p) {
+            var st = String(p.status || '').toLowerCase();
+            return !st || st === 'pendente' || st === 'aberto' || st === 'rascunho';
+        });
+        if (!pend.length) {
+            // se o filtro ficou vazio, usa todos do cache
+            pend = (pedidosCompraCache || []).slice();
+        }
+        if (!pend.length) {
+            mostrarToast('⚠️ Nenhum pedido pendente para gerar orçamento', 'warning');
+            return;
+        }
+        var lista = pend.map(function(p) {
+            return {
+                item_nome: p.item_nome || p.nome || 'Item',
+                nome: p.item_nome || p.nome || 'Item',
+                quantidade_solicitar: p.quantidade_solicitar != null ? p.quantidade_solicitar : (p.quantidade != null ? p.quantidade : 1),
+                unidade: p.unidade || 'UN',
+                motivo_uso: p.motivo_uso || '',
+                local_uso: p.local_uso || '',
+                prioridade: p.prioridade || 'Normal',
+                observacao: (typeof limparObsPedidoExibicao === 'function' ? limparObsPedidoExibicao(p.observacao) : (p.observacao || '')),
+                lista_nome: (function() {
+                    var obs = String(p.observacao || '');
+                    var m = obs.match(/\|lista_nome:([^|]+)/);
+                    return m ? m[1].trim() : (p.lista_nome || '');
+                })(),
+                solicitado_por: p.solicitado_por || '',
+                estoque_id: p.estoque_id || null
+            };
+        });
+        // nome da lista a partir do primeiro com lista_nome
+        var nomeLista = '';
+        for (var i = 0; i < lista.length; i++) {
+            if (lista[i].lista_nome) { nomeLista = lista[i].lista_nome; break; }
+        }
+        if (!nomeLista && lista.length) {
+            // tenta categoria do primeiro pedido
+            var cat = pend[0].categoria || '';
+            nomeLista = cat || 'Pedidos pendentes';
+        }
+        try {
+            if (typeof listaCompraAtual !== 'undefined') {
+                listaCompraAtual = listaCompraAtual || {};
+                listaCompraAtual.nome = nomeLista;
+            }
+        } catch (e) {}
+        montarPedidoOrcamentoDaLista(lista);
+    }
+    window.montarPedidoOrcamentoDosPendentes = montarPedidoOrcamentoDosPendentes;
+
+    /** Orçamento de um único pedido pendente */
+    function montarPedidoOrcamentoDeUmPedido(id) {
+        var p = (pedidosCompraCache || []).find(function(x) { return String(x.id) === String(id); });
+        if (!p) {
+            mostrarToast('⚠️ Pedido não encontrado', 'warning');
+            return;
+        }
+        montarPedidoOrcamentoDosPendentes = montarPedidoOrcamentoDosPendentes; // keep ref
+        var um = [{
+            item_nome: p.item_nome || p.nome || 'Item',
+            nome: p.item_nome || p.nome || 'Item',
+            quantidade_solicitar: p.quantidade_solicitar != null ? p.quantidade_solicitar : (p.quantidade != null ? p.quantidade : 1),
+            unidade: p.unidade || 'UN',
+            motivo_uso: p.motivo_uso || '',
+            local_uso: p.local_uso || '',
+            prioridade: p.prioridade || 'Normal',
+            observacao: (typeof limparObsPedidoExibicao === 'function' ? limparObsPedidoExibicao(p.observacao) : (p.observacao || '')),
+            lista_nome: (function() {
+                var obs = String(p.observacao || '');
+                var m = obs.match(/\|lista_nome:([^|]+)/);
+                return m ? m[1].trim() : (p.lista_nome || p.categoria || 'Pedido');
+            })(),
+            solicitado_por: p.solicitado_por || '',
+            estoque_id: p.estoque_id || null
+        }];
+        try {
+            if (typeof listaCompraAtual !== 'undefined') {
+                listaCompraAtual = listaCompraAtual || {};
+                listaCompraAtual.nome = um[0].lista_nome || 'Pedido';
+            }
+        } catch (e) {}
+        montarPedidoOrcamentoDaLista(um);
+    }
+    window.montarPedidoOrcamentoDeUmPedido = montarPedidoOrcamentoDeUmPedido;
+
+
 
     function limparObsPedidoExibicao(obs) {
         if (obs == null || obs === '') return '';
