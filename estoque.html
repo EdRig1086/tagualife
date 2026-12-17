@@ -1396,9 +1396,14 @@
                 </div>
                 <div class="bn-secao-titulo bn-secao-lista" style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
                     <span><i class="fas fa-shopping-basket"></i> Itens desta lista</span>
+                    <span style="display:inline-flex;gap:0.35rem;flex-wrap:wrap;">
+                    <button type="button" class="bn-btn bn-btn-pri" id="btnPedidoCotacaoLista" onclick="enviarListaAtualParaCotacao()" title="Envia itens da lista para o Mapa de Cotação" style="font-size:0.72rem;padding:0.4rem 0.75rem;background:#2E5A3C;">
+                        <i class="fas fa-file-invoice"></i> Enviar para Cotação
+                    </button>
                     <button type="button" class="bn-btn bn-btn-pri" id="btnPedidoOrcamentoLista" onclick="montarPedidoOrcamentoDaLista()" title="Gera orçamento com os itens da lista abaixo" style="font-size:0.72rem;padding:0.4rem 0.75rem;">
                         <i class="fas fa-file-invoice-dollar"></i> Gerar pedido de orçamento
                     </button>
+                    </span>
                 </div>
                 <div id="listaItensPedido" class="lista-itens-pedido"></div>
 
@@ -1418,6 +1423,9 @@
                     <span class="badge-ped" id="badgePedidosN">0</span>
                     <span style="font-weight:500;font-size:0.7rem;color:#7A816E;">— alerta Admin / Almoxarife</span>
                     <span style="margin-left:auto;display:inline-flex;flex-wrap:wrap;gap:0.35rem;align-items:center;">
+                        <button type="button" class="btn-limpar-notas" style="font-size:0.68rem;background:#2E5A3C;color:#fff;border-color:#2E5A3C;" onclick="enviarPendentesParaCotacao()" title="Envia os itens pendentes para o Mapa de Cotação">
+                            <i class="fas fa-file-invoice"></i> Enviar para Cotação
+                        </button>
                         <button type="button" class="btn-limpar-notas" style="font-size:0.68rem;background:#191D1B;color:#fff;border-color:#191D1B;" onclick="montarPedidoOrcamentoDosPendentes()" title="Gera orçamento com os pedidos pendentes abaixo">
                             <i class="fas fa-file-invoice-dollar"></i> Gerar pedido de orçamento
                         </button>
@@ -2445,6 +2453,7 @@
                 '<button type="button" class="btn-add-ped" onclick="acrescentarItemPedido(\'' + p.id + '\')" title="Acrescentar item"><i class="fas fa-plus"></i> Item</button>' +
                 '<button type="button" class="btn-atender" onclick="atenderPedidoCompra(\'' + p.id + '\')">Atendido</button>' +
                 '<button type="button" class="btn-recusar" onclick="recusarPedidoCompra(\'' + p.id + '\')">Dispensar</button>' +
+                '<button type="button" class="btn-atender" style="background:#2E5A3C;" onclick="enviarUmPedidoParaCotacao(\'' + p.id + '\')" title="Enviar este item para Cotação"><i class="fas fa-file-invoice"></i> Cotação</button>' +
                 '<button type="button" class="btn-atender" style="background:#191D1B;" onclick="montarPedidoOrcamentoDeUmPedido(\'' + p.id + '\')" title="Gerar orçamento só deste item"><i class="fas fa-file-invoice-dollar"></i> Orçamento</button>' +
                 '</div></div>';
         }
@@ -3705,6 +3714,132 @@
         montarPedidoOrcamentoDaLista(lista);
     }
     window.montarPedidoOrcamentoDosPendentes = montarPedidoOrcamentoDosPendentes;
+
+    /** Envia pedidos pendentes para mapacota.html (preencher preços/fornecedores) */
+    function _coletarPendentesParaEnvio(filtroId) {
+        var pend = (pedidosCompraCache || []).filter(function(p) {
+            if (filtroId && String(p.id) !== String(filtroId)) return false;
+            var st = String(p.status || '').toLowerCase();
+            return !st || st === 'pendente' || st === 'aberto' || st === 'rascunho' || filtroId;
+        });
+        if (!pend.length && !filtroId) pend = (pedidosCompraCache || []).slice();
+        return pend;
+    }
+
+    function _montarPayloadCotacao(pend, nomeLista) {
+        var itens = pend.map(function(p, idx) {
+            var qtd = p.quantidade_solicitar != null ? p.quantidade_solicitar
+                : (p.quantidade != null ? p.quantidade : 1);
+            return {
+                descricao: String(p.item_nome || p.nome || 'Item'),
+                quantidade: String(qtd),
+                unidade: String(p.unidade || 'UN'),
+                obs: (typeof limparObsPedidoExibicao === 'function'
+                    ? limparObsPedidoExibicao(p.observacao)
+                    : String(p.observacao || '')) || ''
+            };
+        });
+        var sol = '';
+        try { sol = (typeof nomeUsuarioSessao === 'function' ? nomeUsuarioSessao() : '') || ''; } catch (e) {}
+        return {
+            origem: 'pedidos_compra',
+            listaNome: nomeLista || 'Pedidos de compra',
+            solicitante: sol,
+            uso: 'Compra / reposição de estoque',
+            obs: (nomeLista ? 'Lista: ' + nomeLista + '. ' : '') +
+                (sol ? 'Solicitado por: ' + sol + '. ' : '') +
+                'Itens enviados dos Pedidos de compra para cotação de preços.',
+            itens: itens
+        };
+    }
+
+    function _gravarEAbrirCotacao(payload) {
+        if (!payload.itens || !payload.itens.length) {
+            mostrarToast('⚠️ Nenhum item para enviar à cotação', 'warning');
+            return;
+        }
+        var jsonStr = '';
+        try { jsonStr = JSON.stringify(payload); }
+        catch (e) {
+            mostrarToast('❌ Erro ao montar dados da cotação', 'danger');
+            return;
+        }
+        var ok = false;
+        try { localStorage.setItem('pedidoCotacaoDaSolicitacao', jsonStr); ok = true; }
+        catch (e1) {
+            try { sessionStorage.setItem('pedidoCotacaoDaSolicitacao', jsonStr); ok = true; }
+            catch (e2) { console.warn(e2); }
+        }
+        if (!ok) {
+            mostrarToast('❌ Não foi possível preparar a cotação (armazenamento bloqueado)', 'danger');
+            return;
+        }
+        mostrarToast('📋 Abrindo Cotação com ' + payload.itens.length + ' item(ns)...', 'success');
+        setTimeout(function() { window.location.href = 'mapacota.html'; }, 200);
+    }
+
+    function enviarPendentesParaCotacao() {
+        var pend = _coletarPendentesParaEnvio(null);
+        if (!pend.length) {
+            mostrarToast('⚠️ Nenhum pedido pendente para cotar', 'warning');
+            return;
+        }
+        var nomeLista = '';
+        try {
+            var obs0 = String(pend[0].observacao || '');
+            var m = obs0.match(/\|lista_nome:([^|]+)/);
+            if (m) nomeLista = m[1].trim();
+            if (!nomeLista) nomeLista = pend[0].lista_nome || pend[0].categoria || 'Pedidos pendentes';
+        } catch (e) { nomeLista = 'Pedidos pendentes'; }
+        _gravarEAbrirCotacao(_montarPayloadCotacao(pend, nomeLista));
+    }
+    window.enviarPendentesParaCotacao = enviarPendentesParaCotacao;
+
+    function enviarUmPedidoParaCotacao(id) {
+        var pend = _coletarPendentesParaEnvio(id);
+        if (!pend.length) {
+            mostrarToast('⚠️ Pedido não encontrado', 'warning');
+            return;
+        }
+        var nomeLista = '';
+        try {
+            var obs0 = String(pend[0].observacao || '');
+            var m = obs0.match(/\|lista_nome:([^|]+)/);
+            if (m) nomeLista = m[1].trim();
+            if (!nomeLista) nomeLista = pend[0].lista_nome || pend[0].categoria || 'Pedido';
+        } catch (e) { nomeLista = 'Pedido'; }
+        _gravarEAbrirCotacao(_montarPayloadCotacao(pend, nomeLista));
+    }
+    window.enviarUmPedidoParaCotacao = enviarUmPedidoParaCotacao;
+
+    function enviarListaAtualParaCotacao() {
+        var lista = (pedidoItensLista || []).slice();
+        if (!lista.length) {
+            mostrarToast('⚠️ Coloque itens na lista antes de enviar à cotação', 'warning');
+            return;
+        }
+        var nomeLista = '';
+        try {
+            if (typeof getNomeListaValor === 'function') nomeLista = (getNomeListaValor() || '').trim();
+            if (!nomeLista && listaCompraAtual) nomeLista = listaCompraAtual.nome || '';
+        } catch (e) {}
+        if (!nomeLista) nomeLista = 'Lista de compra';
+        var pendFake = lista.map(function(it) {
+            return {
+                item_nome: it.item_nome || it.nome || 'Item',
+                quantidade_solicitar: it.quantidade_solicitar != null ? it.quantidade_solicitar : (it.quantidade || 1),
+                unidade: it.unidade || 'UN',
+                observacao: it.observacao || '',
+                lista_nome: nomeLista,
+                categoria: nomeLista
+            };
+        });
+        _gravarEAbrirCotacao(_montarPayloadCotacao(pendFake, nomeLista));
+    }
+    window.enviarListaAtualParaCotacao = enviarListaAtualParaCotacao;
+
+
+
 
     /** Orçamento de um único pedido pendente */
     function montarPedidoOrcamentoDeUmPedido(id) {
