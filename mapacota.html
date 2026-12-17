@@ -1327,8 +1327,7 @@
         <a class="nav-item" href="orcamento.html"><i class="fas fa-file-pdf"></i> Orçamento</a>
         <a class="nav-item" href="fornecedor.html"><i class="fas fa-handshake"></i> Fornecedores</a>
         <a class="nav-item" href="recebido.html"><i class="fas fa-clipboard-check"></i> Recebido</a>
-        <!--<a class="nav-item" href="backup_automatico.html"><i class="fas fa-database"></i> Backup</a>  -->
-        <a class="nav-item" href="usuarios.html" id="navUsuarios" style="display:none;"><i class="fas fa-users-cog"></i> Usuários</a>
+<a class="nav-item" href="usuarios.html" id="navUsuarios" style="display:none;"><i class="fas fa-users-cog"></i> Usuários</a>
         <button class="nav-item btn-theme" onclick="if(typeof toggleTheme==='function')toggleTheme()" style="margin-left:auto;">
             <i class="fas fa-moon" id="themeIcon"></i> <span id="themeLabel">Tema</span>
         </button>
@@ -2857,6 +2856,7 @@ function init() {
     carregarTema();
     inicializarFornecedoresPadrao();
     renderizarTabela();
+    setTimeout(function() { try { aplicarItensDaSolicitacaoCompra(); } catch (eA) { console.warn(eA); } }, 300);
 
     // Usuário comum: registra; não edita/exclui
     if (typeof podeEditar === 'function' && !podeEditar()) {
@@ -2891,8 +2891,81 @@ function init() {
     setTimeout(() => atualizarTotais(), 600);
 }
 
+
+function aplicarItensDaSolicitacaoCompra() {
+    var raw = null;
+    try { raw = localStorage.getItem('pedidoCotacaoDaSolicitacao'); } catch (e) {}
+    if (!raw) {
+        try { raw = sessionStorage.getItem('pedidoCotacaoDaSolicitacao'); } catch (e2) {}
+    }
+    if (!raw) return false;
+    var parsed = null;
+    try { parsed = JSON.parse(raw); } catch (e3) { return false; }
+    try { localStorage.removeItem('pedidoCotacaoDaSolicitacao'); } catch (e4) {}
+    try { sessionStorage.removeItem('pedidoCotacaoDaSolicitacao'); } catch (e5) {}
+    if (!parsed || !parsed.itens || !parsed.itens.length) return false;
+
+    try {
+        if (parsed.listaNome && document.getElementById('nomeCotacao')) {
+            document.getElementById('nomeCotacao').value = parsed.listaNome;
+        }
+        if (parsed.uso && document.getElementById('usoCotacao')) {
+            document.getElementById('usoCotacao').value = parsed.uso;
+        }
+        if (parsed.obs && document.getElementById('observacao')) {
+            document.getElementById('observacao').value = parsed.obs;
+        }
+    } catch (e6) {}
+
+    var tbody = document.getElementById('corpoTabela');
+    if (!tbody) return false;
+
+    // remove linhas de item atuais
+    tbody.querySelectorAll('.item-row').forEach(function(r) { r.remove(); });
+
+    var addRow = tbody.querySelector('.add-item-row');
+    parsed.itens.forEach(function(it, idx) {
+        var item = {
+            desc: it.descricao || it.item_nome || it.nome || '',
+            qtd: String(it.quantidade != null ? it.quantidade : (it.qtd != null ? it.qtd : 1)),
+            precos: {}
+        };
+        // cria linha
+        var tr = document.createElement('tr');
+        tr.className = 'item-row';
+        var descSafe = String(item.desc || '').replace(/"/g, '&quot;');
+        var qtdSafe = String(item.qtd || '1').replace(/"/g, '&quot;');
+        var html = '<td class="label-cell"><span class="drag-handle"><i class="fas fa-grip-vertical"></i></span> ' + (idx + 1) + '</td>' +
+            '<td><input type="text" class="text-left item-desc" placeholder="Descreva o material" value="' + descSafe + '" style="font-size:0.8rem; width:100%;" /></td>' +
+            '<td><input type="text" class="item-qtd" value="' + qtdSafe + '" style="text-align:center; font-size:0.75rem;" /></td>';
+        (typeof fornecedores !== 'undefined' ? fornecedores : []).forEach(function(f) {
+            html += '<td><div class="campo-moeda"><span class="simbolo-moeda">R$</span>' +
+                '<input type="text" class="currency currency-und f' + f.id + '-und" value="" placeholder="0,00" style="font-size:0.72rem;" /></div>' +
+                '<div class="campo-moeda"><span class="simbolo-moeda">R$</span>' +
+                '<input type="text" class="currency currency-total f' + f.id + '-total" value="" placeholder="0,00" style="font-size:0.7rem;" /></div></td>';
+        });
+        html += '<td><span class="remove-item" onclick="removerItem(this)"><i class="fas fa-times-circle"></i></span></td>';
+        tr.innerHTML = html;
+        if (addRow) tbody.insertBefore(tr, addRow);
+        else tbody.appendChild(tr);
+    });
+
+    setTimeout(function() {
+        try { if (typeof configurarEventos === 'function') configurarEventos(); } catch (e) {}
+        try { if (typeof initSortable === 'function') initSortable(); } catch (e) {}
+        try { if (typeof atualizarTotais === 'function') atualizarTotais(); } catch (e) {}
+        try {
+            if (typeof mostrarToast === 'function') {
+                mostrarToast('✅ ' + parsed.itens.length + ' item(ns) carregados dos pedidos de compra', 'success');
+            } else if (typeof mostrarMensagem === 'function') {
+                mostrarMensagem('✅ ' + parsed.itens.length + ' item(ns) dos pedidos de compra', '#2E7D32');
+            }
+        } catch (e) {}
+    }, 250);
+    return true;
+}
+
 init();
 </script>
 </body>
 </html>
-
