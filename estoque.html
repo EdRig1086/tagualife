@@ -246,6 +246,22 @@
             padding: 0.6rem 1rem; border-radius: 8px; font-size: 0.75rem; margin-bottom: 1rem; display: none;
         }
         .aviso-permissao.show { display: block; }
+        .alerta-uso-free {
+            display: none;
+            padding: 0.65rem 1rem;
+            border-radius: 10px;
+            font-size: 0.78rem;
+            font-weight: 600;
+            margin-bottom: 0.85rem;
+            line-height: 1.45;
+            align-items: flex-start;
+            gap: 0.5rem;
+        }
+        .alerta-uso-free.show { display: flex; }
+        .alerta-uso-free.info { background: #E8F5E9; border: 1px solid #A5D6A7; color: #1B5E20; }
+        .alerta-uso-free.warn { background: #FFF8E1; border: 1px solid #FFD54F; color: #F57F17; }
+        .alerta-uso-free.danger { background: #FFEBEE; border: 1px solid #EF9A9A; color: #B71C1C; }
+        .alerta-uso-free a { color: inherit; text-decoration: underline; font-weight: 800; }
         #feedback { margin-top: 0.5rem; text-align: right; min-height: 1.5rem; font-size: 0.65rem; }
 
         .alerta-pedidos-topo {
@@ -1104,7 +1120,9 @@
         <div class="card-body">
             <div class="aviso-permissao" id="avisoPermissao">
                 <i class="fas fa-lock"></i> Seu perfil tem acesso apenas para <strong>visualização</strong>.
-            </div>            <div class="form-cadastro-wrap" id="formCadastro">
+            </div>
+            <div id="alertaUsoFree" class="alerta-uso-free" style="display:none;" role="status"></div>
+            <div class="form-cadastro-wrap" id="formCadastro">
                 <!-- COLUNA FOTO (separada) -->
                 <div class="form-foto-col">
                     <label><i class="fas fa-image"></i> FOTO</label>
@@ -1797,7 +1815,8 @@
             if (!lista.some(c => c.toLowerCase() === n.toLowerCase())) lista.push(n);
             localStorage.setItem(CHAVE_CATS, JSON.stringify(lista));
 
-            await carregarEstoque().then(async function() {
+            invalidarCacheEstoque();
+            await carregarEstoque(true).then(async function() {
             try {
                 if (typeof colunaCodigoExiste === 'function') {
                     const okCol = await colunaCodigoExiste();
@@ -1838,7 +1857,8 @@
             const lista = carregarCategoriasSalvas().filter(c => c.toLowerCase() !== nome.toLowerCase());
             localStorage.setItem(CHAVE_CATS, JSON.stringify(lista));
 
-            await carregarEstoque();
+            invalidarCacheEstoque();
+            await carregarEstoque(true);
             await carregarCategoriasDB();
             atualizarSelectsCategoria();
             renderizarListaCategoriasAdmin();
@@ -1931,31 +1951,149 @@
         document.getElementById('horaAtual').textContent = parts[0] + ':' + parts[1];
     }
 
-    async function carregarEstoque() {
+    // ===== MODO FREE: cache + alerta de uso (aprox. 5 GB egress) =====
+    var ESTOQUE_CACHE_KEY = 'tagualife_estoque_cache_v1';
+    var ESTOQUE_CACHE_TTL_MS = 12 * 60 * 1000; // 12 min — evita baixar a lista toda hora
+    var USO_FREE_KEY = 'tagualife_uso_free_v1';
+    var LIMITE_FREE_GB = 5;
+    var LIMITE_AVISO_GB = 3.5;   // alerta amarelo
+    var LIMITE_CRITICO_GB = 4.5; // alerta vermelho
+
+    function _mesUsoAtual() {
+        var d = new Date();
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
+    }
+    function lerUsoFree() {
+        try {
+            var o = JSON.parse(localStorage.getItem(USO_FREE_KEY) || '{}') || {};
+            if (o.mes !== _mesUsoAtual()) return { mes: _mesUsoAtual(), bytes: 0 };
+            return { mes: o.mes, bytes: Number(o.bytes) || 0 };
+        } catch (e) { return { mes: _mesUsoAtual(), bytes: 0 }; }
+    }
+    function salvarUsoFree(bytes) {
+        try {
+            localStorage.setItem(USO_FREE_KEY, JSON.stringify({ mes: _mesUsoAtual(), bytes: bytes }));
+        } catch (e) {}
+    }
+    /** Estimativa local (não é o número oficial do Supabase) */
+    function registrarTransferencia(bytesApprox) {
+        var u = lerUsoFree();
+        u.bytes += Math.max(0, Number(bytesApprox) || 0);
+        salvarUsoFree(u.bytes);
+        atualizarAlertaUsoFree();
+    }
+    function atualizarAlertaUsoFree(forcarBloqueio) {
+        var el = document.getElementById('alertaUsoFree');
+        if (!el) return;
+        var u = lerUsoFree();
+        var gb = u.bytes / (1024 * 1024 * 1024);
+        var gbTxt = gb.toFixed(2);
+        // só mostra para quem gerencia (adm / almox) ou se bloqueou
+        var cargo = '';
+        try { cargo = (typeof getCargo === 'function' ? getCargo() : '') || ''; } catch (e) {}
+        var ehGestao = /admin|almox|síndic|sindico|síndica|sindica/i.test(cargo) || forcarBloqueio;
+        if (!ehGestao && !forcarBloqueio) {
+            el.className = 'alerta-uso-free';
+            el.style.display = 'none';
+            return;
+        }
+        var link = 'https://supabase.com/dashboard/org/_/usage';
+        if (forcarBloqueio) {
+            el.className = 'alerta-uso-free danger show';
+            el.innerHTML = '<span>⛔ <strong>Limite Free do Supabase atingido (5 GB de saída).</strong> O banco bloqueou o acesso. Dados continuam salvos. No Free só libera no <strong>reset mensal</strong> (no seu ciclo: 04/01) ou subindo de plano. Confira: <a href="' + link + '" target="_blank" rel="noopener">Uso no Supabase</a></span>';
+            return;
+        }
+        if (gb >= LIMITE_CRITICO_GB) {
+            el.className = 'alerta-uso-free danger show';
+            el.innerHTML = '<span>🚨 Uso estimado neste aparelho: <strong>~' + gbTxt + ' GB</strong> (limite Free ≈ 5 GB). Evite abrir o estoque várias vezes e use fotos leves/link. <a href="' + link + '" target="_blank" rel="noopener">Ver uso real</a></span>';
+        } else if (gb >= LIMITE_AVISO_GB) {
+            el.className = 'alerta-uso-free warn show';
+            el.innerHTML = '<span>⚠️ Aproximando do limite Free (~5 GB). Estimativa local: <strong>~' + gbTxt + ' GB</strong> neste mês. Prefira <strong>Atualizar</strong> só quando precisar. <a href="' + link + '" target="_blank" rel="noopener">Uso no Supabase</a></span>';
+        } else if (gb > 0.05) {
+            el.className = 'alerta-uso-free info show';
+            el.innerHTML = '<span>📶 Modo Free: cache ligado (menos consumo). Estimativa local ~<strong>' + gbTxt + ' GB</strong> / 5 GB. Número oficial: <a href="' + link + '" target="_blank" rel="noopener">Supabase → Usage</a></span>';
+        } else {
+            el.className = 'alerta-uso-free info show';
+            el.innerHTML = '<span>📶 Plano Free (5 GB/mês de saída). Lista do estoque fica em cache ~12 min para economizar. Use <strong>Atualizar</strong> só se mudou algo. <a href="' + link + '" target="_blank" rel="noopener">Monitorar uso</a></span>';
+        }
+    }
+    function lerCacheEstoque() {
+        try {
+            var raw = sessionStorage.getItem(ESTOQUE_CACHE_KEY);
+            if (!raw) return null;
+            var o = JSON.parse(raw);
+            if (!o || !Array.isArray(o.data)) return null;
+            if (Date.now() - (o.ts || 0) > ESTOQUE_CACHE_TTL_MS) return null;
+            return o.data;
+        } catch (e) { return null; }
+    }
+    function gravarCacheEstoque(data) {
+        try {
+            sessionStorage.setItem(ESTOQUE_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: data || [] }));
+        } catch (e) {}
+    }
+    function invalidarCacheEstoque() {
+        try { sessionStorage.removeItem(ESTOQUE_CACHE_KEY); } catch (e) {}
+    }
+
+    async function carregarEstoque(forcarRede) {
         const corpo = document.getElementById('corpoTabela');
         corpo.innerHTML = '<tr><td colspan="8" class="loading-overlay"><i class="fas fa-spinner fa-spin"></i> Carregando...</td></tr>';
 
+        // Cache: não baixa de novo se ainda válido (modo Free)
+        if (!forcarRede) {
+            var cached = lerCacheEstoque();
+            if (cached && cached.length) {
+                itensCache = cached;
+                carregarCategoriasDB().then(function() { atualizarSelectsCategoria(); });
+                renderizarTabela();
+                try { atualizarDatalistItens(); } catch (e) {}
+                carregarPedidosCompra();
+                atualizarAlertaUsoFree();
+                mostrarToast('📦 ' + itensCache.length + ' itens (cache · economiza dados)', 'info');
+                return;
+            }
+        }
+
         try {
+            // Colunas usadas na tela (evita puxar campos extras desnecessários)
             const { data, error } = await sb
                 .from('estoque')
-                .select('*')
+                .select('id,codigo,nome,descricao,fabricante,quantidade,categoria,limite_alerta,unidade,localizacao,foto_url,criado_em,atualizado_em')
                 .order('nome', { ascending: true });
 
             if (error) {
                 console.error(error);
-                corpo.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem;color:#8B3A3A;">Erro: ' + error.message + '<br><small>Verifique as policies RLS da tabela estoque</small></td></tr>';
+                var msg = (error.message || '') + '';
+                var bloqueio = /egress|exceed_egress|quota|restrito|restricted/i.test(msg);
+                if (bloqueio) atualizarAlertaUsoFree(true);
+                corpo.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem;color:#8B3A3A;"><strong>Erro:</strong> ' + msg +
+                    (bloqueio
+                        ? '<br><br><small>Limite Free de saída (5 GB) estourado. Dados continuam no banco. No Free libera no reset do ciclo (ex.: 04/01) ou plano Pro.</small>'
+                        : '<br><small>Se não for cota, confira as policies RLS da tabela estoque</small>') +
+                    '</td></tr>';
                 return;
             }
 
             itensCache = data || [];
+            gravarCacheEstoque(itensCache);
+            // estima transferência (JSON ~ tamanho dos dados)
+            try {
+                registrarTransferencia(JSON.stringify(itensCache).length);
+            } catch (eReg) {
+                registrarTransferencia((itensCache.length || 0) * 800);
+            }
             carregarCategoriasDB().then(function() { atualizarSelectsCategoria(); });
             renderizarTabela();
             try { atualizarDatalistItens(); } catch (e) {}
             carregarPedidosCompra();
-            mostrarToast('📦 ' + itensCache.length + ' itens carregados', 'info');
+            atualizarAlertaUsoFree();
+            mostrarToast('📦 ' + itensCache.length + ' itens carregados do banco', 'info');
         } catch (err) {
             console.error(err);
-            corpo.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem;color:#8B3A3A;">Erro de conexão</td></tr>';
+            var m = (err && err.message) ? err.message : 'Erro de conexão';
+            if (/egress|quota|fetch/i.test(m)) atualizarAlertaUsoFree(true);
+            corpo.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem;color:#8B3A3A;">Erro de conexão: ' + m + '</td></tr>';
         }
     }
 
@@ -4355,7 +4493,8 @@ ALTER TABLE public.pedidos_compra ADD COLUMN IF NOT EXISTS local_uso text;`;
             if (error) throw error;
             mostrarToast('🗑️ ' + ids.length + ' item(ns) excluído(s)', 'danger');
             limparSelecaoItens();
-            await carregarEstoque();
+            invalidarCacheEstoque();
+            await carregarEstoque(true);
         } catch (err) {
             console.error(err);
             // fallback: um a um
@@ -4370,7 +4509,8 @@ ALTER TABLE public.pedidos_compra ADD COLUMN IF NOT EXISTS local_uso text;`;
             if (ok) {
                 mostrarToast('🗑️ ' + ok + ' excluído(s)' + (falha ? ' · ' + falha + ' falha(s)' : ''), ok && !falha ? 'danger' : 'warning');
                 limparSelecaoItens();
-                await carregarEstoque();
+                invalidarCacheEstoque();
+                await carregarEstoque(true);
             } else {
                 mostrarToast('❌ Erro ao excluir: ' + (err.message || err), 'danger');
             }
@@ -4485,7 +4625,8 @@ ALTER TABLE public.pedidos_compra ADD COLUMN IF NOT EXISTS local_uso text;`;
                 if (e2) { falha++; ultimoErro = e2.message || String(e2); console.warn(e2); }
                 else ok++;
             }
-            await carregarEstoque();
+            invalidarCacheEstoque();
+            await carregarEstoque(true);
             if (falha && !ok) {
                 mostrarAvisoSqlCodigo(ultimoErro);
                 mostrarToast('❌ Não foi possível gravar códigos', 'danger');
@@ -4644,7 +4785,8 @@ ALTER TABLE public.pedidos_compra ADD COLUMN IF NOT EXISTS local_uso text;`;
             }
 
             limparFormulario();
-            await carregarEstoque();
+            invalidarCacheEstoque();
+            await carregarEstoque(true);
         } catch (err) {
             console.error(err);
             mostrarMensagem('❌ Erro: ' + (err.message || 'falha ao salvar'), '#8B3A3A');
@@ -4719,7 +4861,8 @@ ALTER TABLE public.pedidos_compra ADD COLUMN IF NOT EXISTS local_uso text;`;
             if (error) throw error;
             mostrarMensagem('🗑️ Item excluído do banco!', '#8B3A3A');
             mostrarToast('🗑️ Excluído', 'danger');
-            await carregarEstoque();
+            invalidarCacheEstoque();
+            await carregarEstoque(true);
         } catch (err) {
             console.error(err);
             mostrarToast('❌ Erro ao excluir: ' + err.message, 'danger');
@@ -6590,6 +6733,7 @@ function exportarCSVEstoque() {
         carregarTema();
         atualizarRelogio();
         setInterval(atualizarRelogio, 1000);
+        try { atualizarAlertaUsoFree(); } catch (eAlerta) {}
 
         // Permissões do formulário
         const formCad = document.getElementById('formCadastro');
@@ -6889,7 +7033,10 @@ function exportarCSVEstoque() {
         document.getElementById('buscaInput').addEventListener('input', renderizarTabela);
         document.getElementById('filtroCategoria').addEventListener('change', renderizarTabela);
         document.getElementById('filtroEstoque').addEventListener('change', renderizarTabela);
-        document.getElementById('btnRecarregar').addEventListener('click', carregarEstoque);
+        document.getElementById('btnRecarregar').addEventListener('click', function() {
+            invalidarCacheEstoque();
+            carregarEstoque(true);
+        });
 
         document.getElementById('itemQuantidade').addEventListener('keypress', function(e) {
             if (e.key === 'Enter') { e.preventDefault(); salvarItem(); }
